@@ -385,7 +385,7 @@ const forgotPassword = async (req, res) => {
 
     await saveResetToken(user.id_user, token);
 
-    const resetLink = `http://localhost:5173/reset-password?token=${token}`;
+    const resetLink = `${process.env.FRONTEND_URL}/reset-password?token=${token}`;
 
     // ==========================================
     // ENVIAR E-MAIL

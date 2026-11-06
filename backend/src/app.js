@@ -1,3 +1,4 @@
+import "dotenv/config";
 import express from "express";
 import cors from "cors";
 
@@ -6,11 +7,15 @@ import certificateRoutes from "./routes/certificate.routes.js";
 import categoryRoutes from "./routes/category.routes.js";
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 
-app.use(cors());
+app.use(cors({origin: process.env.FRONTEND_URL || "http://localhost:5173",}), );
 
 app.use(express.json());
+
+app.get("/health", (req, res) => {
+  res.status(200).json({ status: "ok" });
+});
 
 app.use("/users", userRoutes);
 app.use("/certificates", certificateRoutes);
@@ -22,9 +27,7 @@ app.use((error, req, res, next) => {
   // Erros do Multer
   if (error.code === "LIMIT_FILE_SIZE") {
     return res.status(400).json({
-      message: "O arquivo deve possuir no máximo 5 MB.",
-    });
-  }
+      message: "O arquivo deve possuir no máximo 5 MB.",});}
 
   if (
     error.message ===
