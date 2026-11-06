@@ -1,3 +1,4 @@
+
 import {
   selectCertificatesByUser,
   selectCertificateByIdAndUser,
@@ -7,18 +8,29 @@ import {
 } from "../model/certificateModel.js";
 
 import { selectCategoryByIdAndUser } from "../model/categoryModel.js";
+import supabase from "../config/supabase.js";
 
+import { randomUUID } from "crypto";
 import path from "path";
-import fs from "fs";
-import { fileURLToPath } from "url";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+// ==========================================
+// CONFIGURAÇÕES DO STORAGE
+// ==========================================
 
-const certificatesUploadPath = path.resolve(
-  __dirname,
-  "../../uploads/certificates",
-);
+const BUCKET_NAME = "certificates";
+
+const MIME_EXTENSIONS = {
+  "application/pdf": ".pdf",
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+};
+
+const EXTENSION_MIME_TYPES = {
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+};
 
 // ==========================================
 // VALIDAR URL
@@ -27,7 +39,6 @@ const certificatesUploadPath = path.resolve(
 const isValidUrl = (value) => {
   try {
     const url = new URL(value);
-
     return url.protocol === "http:" || url.protocol === "https:";
   } catch {
     return false;
@@ -39,9 +50,7 @@ const isValidUrl = (value) => {
 // ==========================================
 
 const isValidDate = (value) => {
-  if (!value) {
-    return false;
-  }
+  if (!value) return false;
 
   const date = new Date(`${value}T00:00:00`);
 
@@ -57,20 +66,227 @@ const isValidId = (id) => {
 };
 
 // ==========================================
-// REMOVER ARQUIVO UPLOADADO
+// VALIDAR DADOS DO CERTIFICADO
 // ==========================================
 
-const removeUploadedFile = (file) => {
-  if (!file) {
+const validateCertificateData = ({
+  name_certificate,
+  institution_certificate,
+  id_category,
+  date_conclusion,
+  date_validity,
+  hours_certificate,
+  certification_code,
+  validation_link,
+}) => {
+  if (!name_certificate?.trim()) {
+    return "Informe o nome do certificado.";
+  }
+
+  if (name_certificate.trim().length > 250) {
+    return "O nome do certificado deve possuir no máximo 250 caracteres.";
+  }
+
+  if (!institution_certificate?.trim()) {
+    return "Informe a instituição.";
+  }
+
+  if (institution_certificate.trim().length > 250) {
+    return "A instituição deve possuir no máximo 250 caracteres.";
+  }
+
+  if (
+    id_category === undefined ||
+    id_category === null ||
+    id_category === ""
+  ) {
+    return "Selecione uma categoria.";
+  }
+
+  if (!isValidId(id_category)) {
+    return "A categoria selecionada é inválida.";
+  }
+
+  if (!date_conclusion) {
+    return "Informe a data de emissão.";
+  }
+
+  if (!isValidDate(date_conclusion)) {
+    return "A data de emissão é inválida.";
+  }
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const conclusionDate = new Date(`${date_conclusion}T00:00:00`);
+
+  if (conclusionDate > today) {
+    return "A data de emissão não pode ser futura.";
+  }
+
+  if (date_validity) {
+    if (!isValidDate(date_validity)) {
+      return "A data de validade é inválida.";
+    }
+
+    const validityDate = new Date(`${date_validity}T00:00:00`);
+
+    if (validityDate < conclusionDate) {
+      return "A data de validade não pode ser anterior à data de emissão.";
+    }
+  }
+
+  if (
+    hours_certificate === undefined ||
+    hours_certificate === null ||
+    hours_certificate === ""
+  ) {
+    return "Informe a carga horária.";
+  }
+
+  const hours = Number(hours_certificate);
+
+  if (!Number.isInteger(hours) || hours <= 0) {
+    return "A carga horária deve ser um número inteiro maior que zero.";
+  }
+
+  if (certification_code && certification_code.trim().length > 250) {
+    return "O código de certificação deve possuir no máximo 250 caracteres.";
+  }
+
+  if (validation_link) {
+    if (!isValidUrl(validation_link.trim())) {
+      return "Informe um link de validação válido.";
+    }
+
+    if (validation_link.trim().length > 500) {
+      return "O link de validação deve possuir no máximo 500 caracteres.";
+    }
+  }
+
+  return null;
+};
+
+// ==========================================
+// VALIDAR CATEGORIA DO USUÁRIO
+// ==========================================
+
+async function validateUserCategory(id_category, id_user) {
+  if (!isValidId(id_category)) {
+    return false;
+  }
+
+  const category = await selectCategoryByIdAndUser(
+    Number(id_category),
+    id_user
+  );
+
+  return Boolean(category);
+}
+
+// ==========================================
+// GERAR CAMINHO DO ARQUIVO
+// ==========================================
+
+const generateStoragePath = (id_user, mimetype) => {
+  const extension = MIME_EXTENSIONS[mimetype];
+
+  if (!extension) {
+    throw new Error("Tipo de arquivo não permitido.");
+  }
+
+  return `${id_user}/${randomUUID()}${extension}`;
+};
+
+// ==========================================
+// UPLOAD PARA O SUPABASE STORAGE
+// ==========================================
+
+async function uploadCertificateFile(file, id_user) {
+  if (!file) return null;
+
+  const storagePath = generateStoragePath(id_user, file.mimetype);
+
+  const { error } = await supabase.storage
+    .from(BUCKET_NAME)
+    .upload(storagePath, file.buffer, {
+      contentType: file.mimetype,
+      upsert: false,
+    });
+
+  if (error) {
+    console.error("Erro no upload para Supabase:", error);
+    throw new Error("Não foi possível armazenar o arquivo.");
+  }
+
+  return storagePath;
+}
+
+// ==========================================
+// REMOVER ARQUIVO DO SUPABASE STORAGE
+// ==========================================
+
+async function removeStorageFile(filePath) {
+  if (!filePath) return;
+
+  // Evita tentar remover caminhos antigos do armazenamento local.
+  const normalizedPath = filePath.replace(/^\/+/, "");
+
+  if (
+    normalizedPath.startsWith("uploads/") ||
+    normalizedPath.includes("://")
+  ) {
     return;
   }
 
-  const uploadedFilePath = path.join(certificatesUploadPath, file.filename);
+  const { error } = await supabase.storage
+    .from(BUCKET_NAME)
+    .remove([normalizedPath]);
 
-  if (fs.existsSync(uploadedFilePath)) {
-    fs.unlinkSync(uploadedFilePath);
+  if (error) {
+    console.error("Erro ao remover arquivo do Supabase:", error);
   }
-};
+}
+
+// ==========================================
+// BUSCAR ARQUIVO NO SUPABASE STORAGE
+// ==========================================
+
+async function getStorageFile(filePath) {
+  const normalizedPath = filePath.replace(/^\/+/, "");
+
+  if (
+    normalizedPath.startsWith("uploads/") ||
+    normalizedPath.includes("://")
+  ) {
+    return null;
+  }
+
+  const { data, error } = await supabase.storage
+    .from(BUCKET_NAME)
+    .download(normalizedPath);
+
+  if (error || !data) {
+    console.error("Erro ao buscar arquivo no Supabase:", error);
+
+    return null;
+  }
+
+  const buffer = Buffer.from(await data.arrayBuffer());
+
+  const extension = path.extname(normalizedPath).toLowerCase();
+
+  const contentType =
+    data.type ||
+    EXTENSION_MIME_TYPES[extension] ||
+    "application/octet-stream";
+
+  return {
+    buffer,
+    contentType,
+    extension,
+  };
+}
 
 // ==========================================
 // BUSCAR CERTIFICADOS
@@ -107,7 +323,10 @@ async function getCertificateById(req, res) {
       });
     }
 
-    const certificate = await selectCertificateByIdAndUser(Number(id), id_user);
+    const certificate = await selectCertificateByIdAndUser(
+      Number(id),
+      id_user
+    );
 
     if (!certificate) {
       return res.status(404).json({
@@ -126,142 +345,18 @@ async function getCertificateById(req, res) {
 }
 
 // ==========================================
-// VALIDAR DADOS DO CERTIFICADO
-// ==========================================
-
-const validateCertificateData = ({
-  name_certificate,
-  institution_certificate,
-  id_category,
-  date_conclusion,
-  date_validity,
-  hours_certificate,
-  certification_code,
-  validation_link,
-}) => {
-  // Nome
-  if (!name_certificate?.trim()) {
-    return "Informe o nome do certificado.";
-  }
-
-  if (name_certificate.trim().length > 250) {
-    return "O nome do certificado deve possuir no máximo 250 caracteres.";
-  }
-
-  // Instituição
-  if (!institution_certificate?.trim()) {
-    return "Informe a instituição.";
-  }
-
-  if (institution_certificate.trim().length > 250) {
-    return "A instituição deve possuir no máximo 250 caracteres.";
-  }
-
-  // Categoria
-  if (id_category === undefined || id_category === null || id_category === "") {
-    return "Selecione uma categoria.";
-  }
-
-  if (!Number.isInteger(Number(id_category)) || Number(id_category) <= 0) {
-    return "A categoria selecionada é inválida.";
-  }
-
-  // Data de emissão
-  if (!date_conclusion) {
-    return "Informe a data de emissão.";
-  }
-
-  if (!isValidDate(date_conclusion)) {
-    return "A data de emissão é inválida.";
-  }
-
-  const today = new Date();
-
-  today.setHours(0, 0, 0, 0);
-
-  const conclusionDate = new Date(`${date_conclusion}T00:00:00`);
-
-  if (conclusionDate > today) {
-    return "A data de emissão não pode ser futura.";
-  }
-
-  // Data de validade
-  if (date_validity) {
-    if (!isValidDate(date_validity)) {
-      return "A data de validade é inválida.";
-    }
-
-    const validityDate = new Date(`${date_validity}T00:00:00`);
-
-    if (validityDate < conclusionDate) {
-      return "A data de validade não pode ser anterior à data de emissão.";
-    }
-  }
-
-  // Carga horária
-  if (
-    hours_certificate === undefined ||
-    hours_certificate === null ||
-    hours_certificate === ""
-  ) {
-    return "Informe a carga horária.";
-  }
-
-  const hours = Number(hours_certificate);
-
-  if (!Number.isInteger(hours) || hours <= 0) {
-    return "A carga horária deve ser um número inteiro maior que zero.";
-  }
-
-  // Código de certificação
-  if (certification_code && certification_code.trim().length > 250) {
-    return "O código de certificação deve possuir no máximo 250 caracteres.";
-  }
-
-  // Link de validação
-  if (validation_link) {
-    if (!isValidUrl(validation_link.trim())) {
-      return "Informe um link de validação válido.";
-    }
-
-    if (validation_link.trim().length > 500) {
-      return "O link de validação deve possuir no máximo 500 caracteres.";
-    }
-  }
-
-  return null;
-};
-
-// ==========================================
-// VALIDAR CATEGORIA DO USUÁRIO
-// ==========================================
-
-async function validateUserCategory(id_category, id_user) {
-  if (!isValidId(id_category)) {
-    return false;
-  }
-
-  const category = await selectCategoryByIdAndUser(
-    Number(id_category),
-    id_user,
-  );
-
-  return Boolean(category);
-}
-
-// ==========================================
-// INSERIR CERTIFICADO
+// CADASTRAR CERTIFICADO
 // ==========================================
 
 async function createCertificate(req, res) {
+  let uploadedStoragePath = null;
+
   try {
     const id_user = req.user.id;
 
     const validationError = validateCertificateData(req.body);
 
     if (validationError) {
-      removeUploadedFile(req.file);
-
       return res.status(400).json({
         message: validationError,
       });
@@ -279,14 +374,23 @@ async function createCertificate(req, res) {
       description,
     } = req.body;
 
-    const categoryIsValid = await validateUserCategory(id_category, id_user);
+    const categoryIsValid = await validateUserCategory(
+      id_category,
+      id_user
+    );
 
     if (!categoryIsValid) {
-      removeUploadedFile(req.file);
-
       return res.status(400).json({
         message: "A categoria selecionada é inválida.",
       });
+    }
+
+    // Primeiro, envia o arquivo ao Storage.
+    if (req.file) {
+      uploadedStoragePath = await uploadCertificateFile(
+        req.file,
+        id_user
+      );
     }
 
     const certificateData = {
@@ -310,7 +414,7 @@ async function createCertificate(req, res) {
 
       description: description?.trim() || null,
 
-      file_path: req.file ? `/uploads/certificates/${req.file.filename}` : null,
+      file_path: uploadedStoragePath,
     };
 
     const certificate = await insertCertificate(certificateData);
@@ -322,9 +426,11 @@ async function createCertificate(req, res) {
   } catch (error) {
     console.error("Erro ao cadastrar certificado:", error);
 
-    removeUploadedFile(req.file);
+    // Se o banco falhar, remove o arquivo enviado.
+    if (uploadedStoragePath) {
+      await removeStorageFile(uploadedStoragePath);
+    }
 
-    // Categoria inexistente
     if (error.code === "23503") {
       return res.status(400).json({
         message: "A categoria selecionada é inválida.",
@@ -342,13 +448,13 @@ async function createCertificate(req, res) {
 // ==========================================
 
 async function updateCertificateController(req, res) {
+  let newStoragePath = null;
+
   try {
     const { id } = req.params;
     const id_user = req.user.id;
 
     if (!isValidId(id)) {
-      removeUploadedFile(req.file);
-
       return res.status(400).json({
         message: "ID do certificado inválido.",
       });
@@ -357,22 +463,17 @@ async function updateCertificateController(req, res) {
     const validationError = validateCertificateData(req.body);
 
     if (validationError) {
-      removeUploadedFile(req.file);
-
       return res.status(400).json({
         message: validationError,
       });
     }
 
-    // Buscar certificado atual
     const currentCertificate = await selectCertificateByIdAndUser(
       Number(id),
-      id_user,
+      id_user
     );
 
     if (!currentCertificate) {
-      removeUploadedFile(req.file);
-
       return res.status(404).json({
         message: "Certificado não encontrado.",
       });
@@ -390,19 +491,26 @@ async function updateCertificateController(req, res) {
       description,
     } = req.body;
 
-    const categoryIsValid = await validateUserCategory(id_category, id_user);
+    const categoryIsValid = await validateUserCategory(
+      id_category,
+      id_user
+    );
 
     if (!categoryIsValid) {
-      removeUploadedFile(req.file);
-
       return res.status(400).json({
         message: "A categoria selecionada é inválida.",
       });
     }
 
-    const newFilePath = req.file
-      ? `/uploads/certificates/${req.file.filename}`
-      : currentCertificate.file_path;
+    // Se houver novo arquivo, envia primeiro ao Storage.
+    if (req.file) {
+      newStoragePath = await uploadCertificateFile(
+        req.file,
+        id_user
+      );
+    }
+
+    const newFilePath = newStoragePath || currentCertificate.file_path;
 
     const certificateData = {
       name_certificate: name_certificate.trim(),
@@ -429,26 +537,22 @@ async function updateCertificateController(req, res) {
     const certificate = await updateCertificateByUser(
       Number(id),
       id_user,
-      certificateData,
+      certificateData
     );
 
     if (!certificate) {
-      removeUploadedFile(req.file);
+      if (newStoragePath) {
+        await removeStorageFile(newStoragePath);
+      }
 
       return res.status(404).json({
         message: "Certificado não encontrado.",
       });
     }
 
-    // Se substituiu o arquivo, remover o antigo
-    if (req.file && currentCertificate.file_path) {
-      const oldFileName = path.basename(currentCertificate.file_path);
-
-      const oldFilePath = path.join(certificatesUploadPath, oldFileName);
-
-      if (fs.existsSync(oldFilePath)) {
-        fs.unlinkSync(oldFilePath);
-      }
+    // Só remove o arquivo antigo depois de atualizar o banco.
+    if (newStoragePath && currentCertificate.file_path) {
+      await removeStorageFile(currentCertificate.file_path);
     }
 
     return res.status(200).json({
@@ -458,7 +562,10 @@ async function updateCertificateController(req, res) {
   } catch (error) {
     console.error("Erro ao atualizar certificado:", error);
 
-    removeUploadedFile(req.file);
+    // Limpa o novo arquivo se a atualização falhar.
+    if (newStoragePath) {
+      await removeStorageFile(newStoragePath);
+    }
 
     if (error.code === "23503") {
       return res.status(400).json({
@@ -487,7 +594,10 @@ async function deleteCertificateController(req, res) {
       });
     }
 
-    const certificate = await selectCertificateByIdAndUser(Number(id), id_user);
+    const certificate = await selectCertificateByIdAndUser(
+      Number(id),
+      id_user
+    );
 
     if (!certificate) {
       return res.status(404).json({
@@ -497,7 +607,7 @@ async function deleteCertificateController(req, res) {
 
     const deletedCertificate = await deleteCertificateByUser(
       Number(id),
-      id_user,
+      id_user
     );
 
     if (!deletedCertificate) {
@@ -506,15 +616,10 @@ async function deleteCertificateController(req, res) {
       });
     }
 
-    // Remover arquivo físico
+    // O registro já foi removido. A falha no Storage não desfaz
+    // a exclusão do certificado no banco.
     if (certificate.file_path) {
-      const fileName = path.basename(certificate.file_path);
-
-      const filePath = path.join(certificatesUploadPath, fileName);
-
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-      }
+      await removeStorageFile(certificate.file_path);
     }
 
     return res.status(200).json({
@@ -545,7 +650,10 @@ async function downloadCertificate(req, res) {
       });
     }
 
-    const certificate = await selectCertificateByIdAndUser(Number(id), id_user);
+    const certificate = await selectCertificateByIdAndUser(
+      Number(id),
+      id_user
+    );
 
     if (!certificate) {
       return res.status(404).json({
@@ -559,25 +667,24 @@ async function downloadCertificate(req, res) {
       });
     }
 
-    const fileName = path.basename(certificate.file_path);
+    const file = await getStorageFile(certificate.file_path);
 
-    const filePath = path.join(certificatesUploadPath, fileName);
-
-    if (!fs.existsSync(filePath)) {
+    if (!file) {
       return res.status(404).json({
         message: "Arquivo não encontrado.",
       });
     }
 
-    return res.download(
-      filePath,
-      `${certificate.name_certificate}${path.extname(filePath)}`,
-      (error) => {
-        if (error) {
-          console.error("Erro ao enviar arquivo:", error);
-        }
-      },
-    );
+    const fileName = `${certificate.name_certificate}${file.extension}`;
+
+    res.setHeader("Content-Type", file.contentType);
+    res.setHeader("Content-Length", file.buffer.length);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+
+    return res
+      .status(200)
+      .attachment(fileName)
+      .send(file.buffer);
   } catch (error) {
     console.error("Erro ao baixar certificado:", error);
 
@@ -602,7 +709,10 @@ async function previewCertificate(req, res) {
       });
     }
 
-    const certificate = await selectCertificateByIdAndUser(Number(id), id_user);
+    const certificate = await selectCertificateByIdAndUser(
+      Number(id),
+      id_user
+    );
 
     if (!certificate) {
       return res.status(404).json({
@@ -616,17 +726,20 @@ async function previewCertificate(req, res) {
       });
     }
 
-    const fileName = path.basename(certificate.file_path);
+    const file = await getStorageFile(certificate.file_path);
 
-    const filePath = path.join(certificatesUploadPath, fileName);
-
-    if (!fs.existsSync(filePath)) {
+    if (!file) {
       return res.status(404).json({
         message: "Arquivo não encontrado.",
       });
     }
 
-    return res.sendFile(filePath);
+    res.setHeader("Content-Type", file.contentType);
+    res.setHeader("Content-Length", file.buffer.length);
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+
+    return res.status(200).send(file.buffer);
   } catch (error) {
     console.error("Erro ao visualizar certificado:", error);
 
