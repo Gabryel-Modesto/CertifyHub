@@ -68,6 +68,10 @@ O projeto foi desenvolvido com foco em aprendizado prático e aplicação de con
 
 O sistema permite o envio de arquivos relacionados aos certificados.
 
+### Integrações
+
+- Brevo API (envio de e-mails transacionais)
+
 São suportados:
 
 - PDF
