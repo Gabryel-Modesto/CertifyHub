@@ -20,6 +20,7 @@ import bcrypt from "bcrypt";
 import crypto from "crypto";
 import transporter from "../config/mail.js";
 import jwt from "jsonwebtoken";
+import { sendEmail } from "../config/mail.js";
 
 // ==========================================
 // VALIDAR E-MAIL
@@ -391,36 +392,20 @@ const forgotPassword = async (req, res) => {
     // ENVIAR E-MAIL
     // ==========================================
 
-    await transporter.sendMail({
-      from: `"CertifyHub" <${process.env.EMAIL_USER}>`,
-      to: user.email_user,
-      subject: "Recuperação de senha - CertifyHub",
-
-      html: `
-        <h2>Recuperação de senha</h2>
-
-        <p>Olá, ${user.name_user}!</p>
-
-        <p>
-          Recebemos uma solicitação para redefinir sua senha.
-        </p>
-
-        <p>
-          <a href="${resetLink}">
-            Clique aqui para redefinir sua senha
-          </a>
-        </p>
-
-        <p>
-          Este link expira em 5 minutos.
-        </p>
-
-        <p>
-          Caso você não tenha solicitado essa alteração,
-          ignore este e-mail.
-        </p>
-      `,
-    });
+    await sendEmail(
+      user.email_user,
+      "Recuperação de senha - CertifyHub",
+      `
+    <h2>Recuperação de senha</h2>
+    <p>Olá, ${user.name_user}!</p>
+    <p>Recebemos uma solicitação para redefinir sua senha.</p>
+    <p>
+      <a href="${resetLink}">Clique aqui para redefinir sua senha</a>
+    </p>
+    <p>Este link expira em 5 minutos.</p>
+    <p>Caso você não tenha solicitado essa alteração, ignore este e-mail.</p>
+  `,
+    );
 
     return res.status(200).json({
       message:
