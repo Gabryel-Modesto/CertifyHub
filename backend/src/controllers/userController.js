@@ -18,7 +18,6 @@ import {
 
 import bcrypt from "bcrypt";
 import crypto from "crypto";
-import transporter from "../config/mail.js";
 import jwt from "jsonwebtoken";
 import { sendEmail } from "../config/mail.js";
 

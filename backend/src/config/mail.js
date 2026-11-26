@@ -11,6 +11,7 @@ export async function sendEmail(to, subject, html) {
       to: [{ email: to }],
       subject,
       htmlContent: html,
+      signal: AbortSignal.timeout(15000),
     }),
   });
 
